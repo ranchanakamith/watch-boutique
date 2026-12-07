@@ -24,7 +24,7 @@
       </div>
 
       <h3 class="font-serif text-2xl md:text-3xl text-gray-900 dark:text-white tracking-wide font-light mb-2">
-        H.P.G.R. Kamith Samaraweera
+        H.P.G.R.  Samaraweera
       </h3>
       
       <p class="text-theme-gold text-[10px] md:text-xs tracking-widest uppercase mb-8">Computer Engineer & Web Developer</p>
