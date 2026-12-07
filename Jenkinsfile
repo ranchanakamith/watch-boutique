@@ -85,7 +85,6 @@ pipeline {
         }
 
         stage('6. Deploy (docker compose)') {
-            when { branch 'main' }
             environment {
                 WEB_PORT   = '8082'
                 APP_ORIGIN = 'http://localhost:8082'
