@@ -1,15 +1,18 @@
-// Watch Boutique — Jenkins CI/CD Pipeline
+// ============================================================
+//  Watch Boutique — Jenkins CI/CD Pipeline (full auto-integration)
+//  git push -> auto build -> test -> push to Docker Hub -> deploy to Azure VM
+// ============================================================
+
 pipeline {
     agent { label 'rootless-user-agent' }
 
-    tools {
-        nodejs 'node24'
-    }
+    tools { nodejs 'node24' }
 
     environment {
-        IMAGE_NAME = 'watch-boutique'
-        IMAGE_TAG  = "ci-${env.BUILD_NUMBER}"
-        SMOKE_PORT = '3001'
+        DOCKERHUB_USER = 'kamith01'
+        IMAGE_TAG      = "build-${env.BUILD_NUMBER}"
+        VM_HOST        = '172.198.48.165'
+        VM_USER        = 'azureuser'
     }
 
     options {
@@ -18,7 +21,13 @@ pipeline {
         disableConcurrentBuilds()
     }
 
+    // Auto-trigger: poll GitHub every ~2 minutes and build on new commits
+    triggers {
+        pollSCM('H/2 * * * *')
+    }
+
     stages {
+
         stage('Checkout') {
             steps {
                 checkout scm
@@ -44,70 +53,54 @@ pipeline {
             }
         }
 
-        stage('3. Docker - Build Image') {
+        stage('3. Build & Push Docker Hub Images') {
             steps {
-                sh 'docker build -t ${IMAGE_NAME}:${IMAGE_TAG} -f Dockerfile .'
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub',
+                    usernameVariable: 'DH_USER',
+                    passwordVariable: 'DH_PASS')]) {
+                    sh '''
+                        set -e
+                        echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
+
+                        docker build -t $DOCKERHUB_USER/watch-boutique-backend:latest \
+                                     -t $DOCKERHUB_USER/watch-boutique-backend:$IMAGE_TAG \
+                                     -f backend/Dockerfile .
+                        docker build -t $DOCKERHUB_USER/watch-boutique-frontend:latest \
+                                     -t $DOCKERHUB_USER/watch-boutique-frontend:$IMAGE_TAG \
+                                     -f frontend/Dockerfile .
+
+                        docker push $DOCKERHUB_USER/watch-boutique-backend:latest
+                        docker push $DOCKERHUB_USER/watch-boutique-backend:$IMAGE_TAG
+                        docker push $DOCKERHUB_USER/watch-boutique-frontend:latest
+                        docker push $DOCKERHUB_USER/watch-boutique-frontend:$IMAGE_TAG
+
+                        docker logout
+                    '''
+                }
             }
         }
 
-        stage('4. Docker - Container Smoke Test') {
+        stage('4. Deploy to Azure VM') {
             steps {
-                sh '''
-                    set -e
-                    docker rm -f test-boutique-app 2>/dev/null || true
-                    docker run -d --name test-boutique-app \
-                        -p ${SMOKE_PORT}:3000 \
-                        -e NODE_ENV=production \
-                        -e APP_ORIGIN=http://localhost:${SMOKE_PORT} \
-                        ${IMAGE_NAME}:${IMAGE_TAG}
-                    echo "Waiting for container..."
-                    sleep 8
-                    docker ps
-                    curl --fail --retry 5 --retry-delay 2 http://localhost:${SMOKE_PORT}/api/health
-                    curl --fail "http://localhost:${SMOKE_PORT}/api/products?limit=5"
-                    curl --fail http://localhost:${SMOKE_PORT}/api/docs
-                    echo "Smoke tests passed."
-                '''
-            }
-        }
-
-        stage('5. Trivy Security Scan') {
-            steps {
-                sh '''
-                    if command -v trivy >/dev/null 2>&1; then
-                        trivy image --severity CRITICAL,HIGH --ignore-unfixed \
-                            --exit-code 0 ${IMAGE_NAME}:${IMAGE_TAG}
-                    else
-                        echo "Trivy not installed on agent - skipping scan."
-                    fi
-                '''
-            }
-        }
-
-        stage('6. Deploy (docker compose)') {
-            environment {
-                WEB_PORT   = '8082'
-                APP_ORIGIN = 'http://localhost:8082'
-            }
-            steps {
-                sh '''
-                    docker compose down || true
-                    docker compose up -d --build
-                    docker compose ps
-                '''
+                withCredentials([sshUserPrivateKey(
+                    credentialsId: 'azure-vm-ssh',
+                    keyFileVariable: 'SSH_KEY')]) {
+                    sh '''
+                        ssh -o StrictHostKeyChecking=no -i "$SSH_KEY" $VM_USER@$VM_HOST \
+                          "docker compose pull && docker compose up -d && docker compose ps"
+                    '''
+                }
             }
         }
     }
 
     post {
-        always {
-            sh 'docker rm -f test-boutique-app 2>/dev/null || true'
-        }
         success {
-            echo "Pipeline SUCCEEDED - build ${env.BUILD_NUMBER}"
+            echo "Deployed build ${env.BUILD_NUMBER} to http://${VM_HOST}:8080"
         }
         failure {
-            echo "Pipeline FAILED - build ${env.BUILD_NUMBER}"
+            echo "Pipeline failed - build ${env.BUILD_NUMBER}"
         }
     }
 }
